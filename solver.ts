@@ -16,7 +16,6 @@
 // on the total length and is budgeted by a fixed node count, never by the
 // clock, so two runs answer byte for byte the same.
 
-import { readFileSync } from 'node:fs';
 
 // ---------------------------------------------------------------- cube model
 
@@ -323,6 +322,29 @@ function buildPrune(moveTable: Uint16Array | Uint8Array, n: number, nMoves: numb
   return prune;
 }
 
+// Breadth-first search over a COMBINED coordinate (a * nB + b): the
+// combined table is a strictly stronger heuristic than either projection
+// alone, which is what makes the phase-1 and phase-2 searches affordable.
+// Built at run time (the entry carries code, not precomputed tables).
+function buildCombinedPrune(moveA: Uint16Array | Uint8Array, nA: number, moveB: Uint16Array | Uint8Array, nB: number, nMoves: number, start = 0): Int8Array {
+  const N = nA * nB;
+  const prune = new Int8Array(N).fill(-1);
+  prune[start] = 0;
+  const queue = new Int32Array(N);
+  let head = 0, tail = 1;
+  queue[0] = start;
+  while (head < tail) {
+    const c = queue[head++];
+    const d = prune[c];
+    const a = (c / nB) | 0, b = c % nB;
+    for (let m = 0; m < nMoves; m++) {
+      const nc = moveA[m * nA + a] * nB + moveB[m * nB + b];
+      if (prune[nc] < 0) { prune[nc] = d + 1; queue[tail++] = nc; }
+    }
+  }
+  return prune;
+}
+
 // Move-order pruning: after a move on face f, the next move's face g is
 // allowed unless g == f, or g is the opposite face of f and g < f (the
 // canonical order U-then-D, R-then-L, F-then-B; opposite moves commute, so
@@ -363,38 +385,27 @@ export interface Tables {
   cpMove: Uint16Array; epMove: Uint16Array; sl16Move: Uint8Array;
   twistPrune: Int8Array; flipPrune: Int8Array; slicePrune: Int8Array;
   cpPrune: Int8Array; epPrune: Int8Array; sl16Prune: Int8Array;
-  // Combined pruning tables (stronger heuristics), loaded from the
-  // tables/*.bin files the generation script wrote; null when absent, in
-  // which case the separate tables above are used instead.
-  twistFlipPrune: Int8Array | null;
-  cpSlicePrune: Int8Array | null;
-  epSlicePrune: Int8Array | null;
-  twistSlicePrune: Int8Array | null;
-  flipSlicePrune: Int8Array | null;
+  // Combined pruning tables (stronger heuristics), built at run time by
+  // breadth-first search in initTables; never null.
+  twistFlipPrune: Int8Array;
+  cpSlicePrune: Int8Array;
+  epSlicePrune: Int8Array;
+  twistSlicePrune: Int8Array;
+  flipSlicePrune: Int8Array;
 }
 
 export function initTables(): Tables {
   const t = buildMoveTables();
-  let twistFlipPrune: Int8Array | null = null;
-  let cpSlicePrune: Int8Array | null = null;
-  let epSlicePrune: Int8Array | null = null;
-  let twistSlicePrune: Int8Array | null = null;
-  let flipSlicePrune: Int8Array | null = null;
-  try {
-    const tf = readFileSync(new URL('./tables/twistflip.bin', import.meta.url));
-    const cs = readFileSync(new URL('./tables/cpslice.bin', import.meta.url));
-    const es = readFileSync(new URL('./tables/epslice.bin', import.meta.url));
-    const ts = readFileSync(new URL('./tables/twistslice.bin', import.meta.url));
-    const fs = readFileSync(new URL('./tables/flipslice.bin', import.meta.url));
-    if (tf.length === 2187 * 2048 && cs.length === 40320 * 24 && es.length === 40320 * 24
-      && ts.length === 2187 * 495 && fs.length === 2048 * 495) {
-      twistFlipPrune = Int8Array.from(tf);
-      cpSlicePrune = Int8Array.from(cs);
-      epSlicePrune = Int8Array.from(es);
-      twistSlicePrune = Int8Array.from(ts);
-      flipSlicePrune = Int8Array.from(fs);
-    }
-  } catch { /* combined tables absent: fall back to the separate ones */ }
+  // Combined pruning tables, built at run time by breadth-first search (the
+  // entry carries code, not precomputed tables — the competition caps the
+  // repository at 1 MiB). Same parameters as rubiks-work/gen-tables.mjs:
+  // phase-1 pairs over 18 moves, phase-2 pairs over the 10 G1 moves, and
+  // the slice pairs start at the solved slice coordinate 494.
+  const twistFlipPrune = buildCombinedPrune(t.twistMove, N_TWIST, t.flipMove, N_FLIP, 18);
+  const cpSlicePrune = buildCombinedPrune(t.cpMove, N_CP, t.sl16Move, N_SLICE16, 10);
+  const epSlicePrune = buildCombinedPrune(t.epMove, N_EP, t.sl16Move, N_SLICE16, 10);
+  const twistSlicePrune = buildCombinedPrune(t.twistMove, N_TWIST, t.sliceMove, N_SLICE, 18, 494);
+  const flipSlicePrune = buildCombinedPrune(t.flipMove, N_FLIP, t.sliceMove, N_SLICE, 18, 494);
   return {
     ...t,
     twistPrune: buildPrune(t.twistMove, N_TWIST, 18),
